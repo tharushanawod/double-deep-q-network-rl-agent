@@ -58,38 +58,3 @@ def initialize_service_plan(graph, routes, demand):
         )
 
     return result
-
-if __name__ == "__main__":
-
-    from config import (
-        ROAD_NETWORK_PATH,
-        HOURLY_DEMAND_DIR,
-        INITIAL_NETWORK_PATH
-    )
-
-    from main import load_road_network
-    from dynamic.demand_loader import load_hourly_demands
-
-    graph = load_road_network(ROAD_NETWORK_PATH)
-
-    demands = load_hourly_demands(HOURLY_DEMAND_DIR)
-
-    routes = load_initial_network(INITIAL_NETWORK_PATH)
-
-    result = initialize_service_plan(
-        graph,
-        routes,
-        demands[0]
-    )
-
-    print("Hour:", 0)
-    print("Routes:", len(routes))
-    print("Demand:", sum(demands[0].values()))
-    print("Served:", result["served"])
-    print(
-        "Coverage:",
-        round(result["served_ratio"] * 100, 2)
-    )
-    print("Fleet:", result["fleet"])
-    print("Frequencies:", result["frequencies"])
-    print("Feasible:", result["feasible"])
