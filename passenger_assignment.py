@@ -200,7 +200,8 @@ def assign_passengers(
     graph,
     state,
     demand,
-    frequencies=None
+    frequencies=None,
+    path_cache=None
 ):
 
     # 1. Identify operational routes
@@ -244,12 +245,29 @@ def assign_passengers(
         if passengers <= 0 or origin == destination:
             continue
 
-        paths = find_paths(
-            graph,
-            routes,
-            origin,
-            destination
-        )
+        if path_cache is None:
+
+            paths = find_paths(
+                graph,
+                routes,
+                origin,
+                destination
+            )
+
+        else:
+
+         key = (origin, destination)
+
+        if key not in path_cache:
+
+            path_cache[key] = find_paths(
+                graph,
+                routes,
+                origin,
+                destination
+            )
+
+        paths = path_cache[key]
 
         # 5. Handle unmet demand
 
