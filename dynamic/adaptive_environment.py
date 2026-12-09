@@ -1,3 +1,5 @@
+from math import isclose
+
 from reward import evaluate_network
 
 from dynamic.dynamic_actions import (
@@ -10,8 +12,14 @@ from dynamic.dynamic_reward import (
     calculate_dynamic_reward
 )
 
+from dynamic.adaptive_reward import (
+    calculate_candidate_score
+)
+
+
 FINISH_HOUR = 0
 DEFAULT_EVALUATION_BUDGET = 50
+
 
 class AdaptiveTransitEnvironment:
 
@@ -45,7 +53,7 @@ class AdaptiveTransitEnvironment:
 
         self.start_hour()
 
-        return self.get_state()        
+        return self.get_state()
 
     def start_hour(self):
 
@@ -60,7 +68,14 @@ class AdaptiveTransitEnvironment:
 
         self.evaluation_cache = {}
 
-        self.evaluate_candidate()    
+        self.evaluate_candidate()
+
+        self.initial_score = calculate_candidate_score(
+            self.routes,
+            self.current_result
+        )
+
+        self.potential = 0.0
 
     def evaluate_candidate(self):
 
@@ -91,8 +106,7 @@ class AdaptiveTransitEnvironment:
 
                 self.best_result = self.current_result
 
-                self.best_reward = reward_info["reward"]        
-
+                self.best_reward = reward_info["reward"]
 
     def get_state(self):
 
@@ -137,8 +151,12 @@ class AdaptiveTransitEnvironment:
 
             "remaining_budget":
                 self.evaluation_budget
-                - self.evaluations_used
-        }                
+                - self.evaluations_used,
+
+            "initial_score": self.initial_score,
+
+            "potential": self.potential
+        }
 
     def get_valid_action_ids(self):
 
@@ -146,6 +164,7 @@ class AdaptiveTransitEnvironment:
             return []
 
         if self.evaluations_used >= self.evaluation_budget:
+
             return [FINISH_HOUR]
 
         valid_ids = get_valid_action_ids(
@@ -166,7 +185,7 @@ class AdaptiveTransitEnvironment:
 
             return [FINISH_HOUR] + edit_ids
 
-        return edit_ids    
+        return edit_ids
 
     def step(self, action_id):
 
@@ -176,9 +195,17 @@ class AdaptiveTransitEnvironment:
         if action_id not in self.get_valid_action_ids():
             raise ValueError("Invalid action.")
 
+        # Finish the current hour
+
         if action_id == FINISH_HOUR:
 
             return self.finish_hour()
+
+        # Save previous potential
+
+        old_potential = self.potential
+
+        # Apply route modification
 
         self.candidate_routes = apply_dynamic_action(
             self.graph,
@@ -188,47 +215,89 @@ class AdaptiveTransitEnvironment:
 
         self.edits_used += 1
 
+        # Evaluate modified network
+
         self.evaluate_candidate()
+
+        # Calculate new candidate score
+
+        current_score = calculate_candidate_score(
+            self.routes,
+            self.current_result
+        )
+
+        # Calculate new potential
+
+        self.potential = (
+            current_score - self.initial_score
+        )
+
+        # Calculate intermediate reward
+
+        reward = self.potential - old_potential
 
         info = {
             "hour": self.hour,
+
             "action": ACTION_SPACE[action_id],
+
             "event": "EDIT",
+
             "fleet": self.current_result["fleet"],
+
             "feasible": self.current_result["feasible"],
+
             "edits_used": self.edits_used,
+
             "evaluations_used": self.evaluations_used,
+
+            "exact_evaluations": self.exact_evaluations,
+
+            "candidate_score": current_score,
+
+            "intermediate_reward": reward,
+
             "committed": False
         }
 
-        return self.get_state(), 0.0, False, info
-
+        return self.get_state(), reward, False, info
 
     def finish_hour(self):
 
         info = {
             "hour": self.hour,
+
             "event": "FINISH_HOUR",
+
             "action": ("FINISH_HOUR", None, None),
+
             "edits_used": self.edits_used,
+
             "evaluations_used": self.evaluations_used,
+
             "exact_evaluations": self.exact_evaluations,
+
             "forced_finish":
                 len(self.get_valid_action_ids()) == 1
         }
 
-        # No feasible solution found
+        # Case 1: No feasible network found
 
         if self.best_result is None:
 
             self.done = True
 
+            base_reward = -1.0
+
+            reward = base_reward - self.potential
+
+            info["base_reward"] = base_reward
             info["committed"] = False
             info["evaluation"] = self.current_result
 
-            return None, -1.0, True, info
+            return None, reward, True, info
 
-        # Commit best feasible solution
+        # Case 2: Commit best feasible network
 
         result = self.best_result
 
@@ -237,7 +306,14 @@ class AdaptiveTransitEnvironment:
             result
         )
 
-        reward = reward_info["reward"]
+        base_reward = reward_info["reward"]
+
+        # Remove accumulated shaping reward
+        # to avoid double-counting
+
+        reward = base_reward - self.potential
+
+        # Commit routes and frequencies
 
         self.routes = result["state"]
 
@@ -245,7 +321,10 @@ class AdaptiveTransitEnvironment:
 
         info["evaluation"] = result
         info["reward_components"] = reward_info
+        info["base_reward"] = base_reward
         info["committed"] = True
+
+        # Advance to next hour
 
         self.hour += 1
 
@@ -254,9 +333,11 @@ class AdaptiveTransitEnvironment:
         )
 
         if not self.done:
+
             self.start_hour()
 
-        return self.get_state(), reward, self.done, info    
+        return self.get_state(), reward, self.done, info
+
 
 if __name__ == "__main__":
 
@@ -268,25 +349,44 @@ if __name__ == "__main__":
 
     from main import load_road_network
 
-    from dynamic.demand_loader import load_hourly_demands
-    from dynamic.initial_network import load_initial_network
+    from dynamic.demand_loader import (
+        load_hourly_demands
+    )
+
+    from dynamic.initial_network import (
+        load_initial_network
+    )
 
     from dynamic.multi_edit_experiment import (
         reconstruct_failed_routes
     )
 
-    graph = load_road_network(ROAD_NETWORK_PATH)
+    # Load road network
 
-    demands = load_hourly_demands(HOURLY_DEMAND_DIR)
+    graph = load_road_network(
+        ROAD_NETWORK_PATH
+    )
+
+    # Load hourly OD matrices
+
+    demands = load_hourly_demands(
+        HOURLY_DEMAND_DIR
+    )
+
+    # Load initial route network
 
     initial_routes = load_initial_network(
         INITIAL_NETWORK_PATH
     )
 
+    # Reconstruct Hour 8 failed network
+
     failed_routes = reconstruct_failed_routes(
         graph,
         initial_routes
     )
+
+    # Create environment using Hour 8 demand
 
     env = AdaptiveTransitEnvironment(
         graph,
@@ -297,9 +397,20 @@ if __name__ == "__main__":
     state = env.reset()
 
     print("Initial fleet:", state["fleet"])
+
     print("Initially feasible:", state["feasible"])
 
+    print("Initial score:", state["initial_score"])
+
+    print("Initial potential:", state["potential"])
+
+    print("Remaining budget:", state["remaining_budget"])
+
     assert FINISH_HOUR not in env.get_valid_action_ids()
+
+    assert env.evaluations_used == 1
+
+    # Known feasible action sequence
 
     actions = [
         ("EXTEND_START", 1, 12),
@@ -307,33 +418,129 @@ if __name__ == "__main__":
         ("SHORTEN_END", 8, None)
     ]
 
+    total_reward = 0.0
+
+    # Execute intermediate route modifications
+
     for action in actions:
 
         action_id = ACTION_SPACE.index(action)
 
         state, reward, done, info = env.step(action_id)
 
+        total_reward += reward
+
+        print("\n" + "-" * 50)
+
+        print("Action:", action)
+
+        print("Fleet:", state["fleet"])
+
+        print("Feasible:", state["feasible"])
+
         print(
-            f"Action: {action} | "
-            f"Fleet: {state['fleet']} | "
-            f"Feasible: {state['feasible']} | "
-            f"Finish allowed: "
-            f"{FINISH_HOUR in env.get_valid_action_ids()}"
+            "Finish allowed:",
+            FINISH_HOUR in env.get_valid_action_ids()
         )
+
+        print(
+            f"Candidate score: "
+            f"{info['candidate_score']:.6f}"
+        )
+
+        print(
+            f"Potential: "
+            f"{state['potential']:.6f}"
+        )
+
+        print(
+            f"Intermediate reward: "
+            f"{reward:.6f}"
+        )
+
+        print(
+            f"Accumulated reward: "
+            f"{total_reward:.6f}"
+        )
+
+        print(
+            "Remaining budget:",
+            state["remaining_budget"]
+        )
+
+        assert not done
+        assert not info["committed"]
+
+    # Finish hour
 
     assert FINISH_HOUR in env.get_valid_action_ids()
 
     state, reward, done, info = env.step(FINISH_HOUR)
 
-    print("\nFinal fleet:", info["evaluation"]["fleet"])
+    total_reward += reward
+
+    # Display final results
+
+    print("\n" + "=" * 50)
+
+    print("FINAL RESULTS")
+
+    print("=" * 50)
+
+    print("Final fleet:", info["evaluation"]["fleet"])
+
+    print(
+        f"Coverage: "
+        f"{info['evaluation']['served_ratio']:.2%}"
+    )
+
     print("Edits:", info["edits_used"])
+
+    print("Evaluations used:", info["evaluations_used"])
+
     print("Exact evaluations:", info["exact_evaluations"])
-    print("Reward:", reward)
+
+    print("Finish reward:", reward)
+
+    print("Original hourly reward:", info["base_reward"])
+
+    print("Total shaped reward:", total_reward)
+
     print("Committed:", info["committed"])
+
+    print("Forced finish:", info["forced_finish"])
+
     print("Done:", done)
 
+    # Environment tests
+
     assert done
+
     assert info["committed"]
+
+    assert info["evaluation"]["feasible"]
+
     assert info["evaluation"]["fleet"] <= 99
 
-    print("All tests passed.")    
+    assert info["edits_used"] == 3
+
+    assert info["evaluations_used"] == 4
+
+    assert info["exact_evaluations"] == 4
+
+    # Reward consistency test
+
+    if not isclose(
+        total_reward,
+        info["base_reward"],
+        rel_tol=1e-9,
+        abs_tol=1e-9
+    ):
+
+        raise AssertionError(
+            "Reward consistency test failed."
+        )
+
+    print("\nReward consistency test passed.")
+
+    print("All tests passed.")
