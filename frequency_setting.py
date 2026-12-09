@@ -119,14 +119,15 @@ def evaluate_service(
     }
 
     # 2. Repeat assignment and frequency calculation
-
+    path_cache = {}
     for iteration in range(1, max_iterations + 1):
 
         assignment = assign_passengers(
             graph,
             state,
             demand,
-            frequencies
+            frequencies,
+            path_cache=path_cache
         )
 
         loads = calculate_link_loads(
